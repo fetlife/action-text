@@ -4,7 +4,7 @@ use std::io;
 
 mod extraction;
 
-pub use extraction::Analysis;
+pub use extraction::{Analysis, LinkSource};
 
 use dom_query::{Document, NodeData, NodeId, NodeRef, TreeNode};
 use html5ever::serialize::{HtmlSerializer, SerializeOpts, Serializer};
