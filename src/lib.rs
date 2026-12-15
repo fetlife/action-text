@@ -2,8 +2,10 @@
 
 use std::io;
 
+mod autolink;
 mod extraction;
 
+pub use autolink::autolink_ranges;
 pub use extraction::{Analysis, LinkSource};
 
 use dom_query::{Document, NodeData, NodeId, NodeRef, TreeNode};
