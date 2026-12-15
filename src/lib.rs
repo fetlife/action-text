@@ -185,6 +185,10 @@ impl<'a> Iterator for Walk<'a> {
                 if let Some(sibling) = node.next_sibling() {
                     self.pending.push(Event::Enter(sibling));
                 }
+                // Text has no children and no closing tag for any consumer to process.
+                if node.is_text() {
+                    return Some(event);
+                }
                 if !self.include_pictures && picture(node) {
                     continue;
                 }
@@ -299,6 +303,22 @@ mod tests {
 
     fn preview(source: &str, length: usize) -> String {
         RichText::parse(source).preview_html(length).unwrap()
+    }
+
+    #[test]
+    fn visits_each_text_node_once_across_inline_elements() {
+        use super::Event;
+
+        let document = RichText::parse("<p>one<em>two</em>three</p>");
+        let mut text = Vec::new();
+        for event in document.walk() {
+            match event {
+                Event::Enter(node) if node.is_text() => text.push(node.text().to_string()),
+                Event::Exit(node) => assert!(!node.is_text()),
+                _ => (),
+            }
+        }
+        assert_eq!(text, ["one", "two", "three"]);
     }
 
     #[test]
