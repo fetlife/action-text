@@ -5,6 +5,18 @@ use serde::Serialize;
 
 use super::{Event, RichText};
 
+/// A borrowed, HTML-decoded value that may contain a link.
+/// These values are untrusted. No URL parsing or validation is performed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LinkSource<'a> {
+    /// The destination of an explicit anchor.
+    Href(&'a str),
+    /// One text node eligible for automatic linking.
+    Text(&'a str),
+    /// The alt attribute of an Action Text attachment.
+    AttachmentAlt(&'a str),
+}
+
 /// Text counts exclude attachments; SGIDs and media attributes are unverified source metadata.
 #[derive(Default, Serialize)]
 pub struct Analysis {
@@ -60,6 +72,50 @@ impl RichText {
             );
         }
         Ok(result.text)
+    }
+
+    /// Visit link sources in document order, preserving duplicates and text node
+    /// boundaries. Anchor labels, code, preformatted text, scripts, styles and
+    /// attachment children are excluded from automatic linking. Explicit anchors
+    /// still supply their destinations inside code or preformatted blocks.
+    ///
+    /// This walks the existing document without changing it or building an analysis.
+    pub fn visit_link_sources(&self, mut visit: impl FnMut(LinkSource<'_>)) {
+        let mut excluded_depth = 0;
+        for event in self.walk_with_pictures(true) {
+            let (node, entering) = match event {
+                Event::Enter(node) => (node, true),
+                Event::Exit(node) => (node, false),
+            };
+            node.query(|node| match &node.data {
+                NodeData::Element(element) => {
+                    let name = element.name.local.as_ref();
+                    if matches!(name, "a" | "code" | "pre" | "script" | "style") {
+                        if entering {
+                            excluded_depth += 1;
+                        } else {
+                            excluded_depth -= 1;
+                        }
+                    }
+                    if entering {
+                        let source = match name {
+                            "a" => attribute(element, "href").map(LinkSource::Href),
+                            "action-text-attachment" => {
+                                attribute(element, "alt").map(LinkSource::AttachmentAlt)
+                            }
+                            _ => None,
+                        };
+                        if let Some(source) = source {
+                            visit(source);
+                        }
+                    }
+                }
+                NodeData::Text { contents } if entering && excluded_depth == 0 => {
+                    visit(LinkSource::Text(contents));
+                }
+                _ => (),
+            });
+        }
     }
 
     pub fn analysis(&self) -> Analysis {
@@ -349,6 +405,46 @@ mod tests {
             "Intro1. First\n2. Second"
         );
         assert_eq!(document.plain_text(), "2. First\n4. Second");
+    }
+
+    #[test]
+    fn visits_individual_link_sources_without_changing_plain_text() {
+        use super::LinkSource::*;
+        let document = RichText::parse(concat!(
+            "<strong>See</strong>https://example.org/one<em>!</em>",
+            "<a href='/?x=1&amp;y=2'><b>label</b></a>",
+            "<action-text-attachment alt='a &amp; b'><a href='ignored'>hidden</a></action-text-attachment>",
+            "<a href='/?x=1&amp;y=2'>again</a>",
+        ));
+        let mut expected = [
+            Text("See"),
+            Text("https://example.org/one"),
+            Text("!"),
+            Href("/?x=1&y=2"),
+            AttachmentAlt("a & b"),
+            Href("/?x=1&y=2"),
+        ]
+        .into_iter();
+        document.visit_link_sources(|source| assert_eq!(Some(source), expected.next()));
+        assert_eq!(expected.next(), None);
+        assert_eq!(
+            document.plain_text(),
+            "Seehttps://example.org/one!labelagain"
+        );
+        assert_eq!(document.analysis().links, ["/?x=1&y=2"]);
+    }
+
+    #[test]
+    fn resumes_automatic_linking_only_after_all_excluded_ancestors() {
+        use super::LinkSource::*;
+        let document = RichText::parse(concat!(
+            "<pre><code>code</code>still pre<a href='/explicit'>label</a></pre>",
+            "<a>no destination</a><script>script</script><style>style</style>",
+            "<code>literal</code><em>visible</em>",
+        ));
+        let mut expected = [Href("/explicit"), Text("visible")].into_iter();
+        document.visit_link_sources(|source| assert_eq!(Some(source), expected.next()));
+        assert_eq!(expected.next(), None);
     }
 
     #[test]
